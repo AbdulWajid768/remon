@@ -4,7 +4,7 @@
 
 A native macOS network monitor, written in Swift 6 and SwiftUI.
 
-**[Website](https://remon-web.web.app)** · **[Download the latest release](https://github.com/AbdulWajid768/remon/releases/latest)** · [Install steps](#install)
+**[Website](https://remon-web.web.app)** · **[Download the latest release](https://github.com/AbdulWajid768/remon/releases/latest)** · [Install steps](#install) · [What's new in 1.1](#whats-new-in-11)
 
 <p align="center"><img src="docs/screenshots/overview.png" alt="Remon's Overview: live rates, today's totals, a five-minute throughput chart, top apps and destinations by country." width="900"></p>
 
@@ -16,6 +16,22 @@ servers.
 
 It needs no system extension, kernel extension or third-party package. Blocking asks for an
 administrator password through the standard macOS prompt.
+
+## What's new in 1.1
+
+A polish release for the main window, mostly in full screen
+([release notes](https://github.com/AbdulWajid768/remon/releases/tag/v1.1)). If you have 1.0, replace
+it with 1.1 and approve it once more, as described under [Install](#install).
+
+- **No ghost corners in full screen.** With the sidebar hidden, two stray arcs from the sidebar's
+  glass panel no longer stay at the top left of the window, and the panel comes back as soon as the
+  sidebar reopens.
+- **The wordmark moved to the sidebar.** It sits at the bottom, under the live rates, instead of in
+  the full-screen toolbar.
+- **A steadier background.** The window's glass has a soft top-to-bottom wash, so a brightly
+  coloured wallpaper no longer tints the whole window, in a window or in full screen.
+- **More room at the top in full screen**, so the sidebar list and page headers no longer sit
+  against the edge of the display.
 
 ## Install
 
