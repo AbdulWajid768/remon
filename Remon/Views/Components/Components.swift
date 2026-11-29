@@ -345,32 +345,48 @@ struct ThroughputChart: View {
     }
 }
 
+// MARK: - Window chrome
+
+/// Whether the window the view is in is full screen. Full screen has no title bar band above the
+/// content, so page-level chrome has to make the room the band would have given it.
+private struct FullScreenWindowKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var isFullScreenWindow: Bool {
+        get { self[FullScreenWindowKey.self] }
+        set { self[FullScreenWindowKey.self] = newValue }
+    }
+}
+
 // MARK: - Glass surfaces
 
 /// The translucent window body. Whatever is behind the window (the desktop, other windows) shows
 /// through, blurred, like Finder's sidebar. Every section sits on this; cards and tiles are
 /// frosted panels on top of it.
 struct WindowGlass: NSViewRepresentable {
-    /// In full screen the only thing behind the window is the wallpaper, and the HUD material
-    /// lets so much of it through that the whole page takes on its colour: a teal desktop made a
-    /// teal app. There is nothing worth seeing through to, so the body stops looking through the
-    /// window and settles on the neutral grey it has over a dark desktop; the wallpaper is left
-    /// to the sidebar panel, where the system draws it the way Finder does.
+    /// Full screen puts far more of the desktop behind the window and no window edge around it,
+    /// so the same glass that reads as a translucent panel in a window reads as a washed-out
+    /// sheet across the whole display. The wash over the glass is pitched per mode to answer
+    /// that: heavier in full screen, lighter in a window.
     var isFullScreen = false
 
     func makeNSView(context: Context) -> Backdrop { Backdrop() }
 
     func updateNSView(_ view: Backdrop, context: Context) { view.isFullScreen = isFullScreen }
 
-    /// The glass over a flat colour. In a window the colour is clear and the glass blends with
-    /// whatever is behind the window. In full screen the glass blends within the window instead,
-    /// over a neutral grey pitched where a dark desktop would land it, so the page and the cards
-    /// on it keep the contrast they have in a window. Light mode needs no backdrop: the window's
-    /// own white already puts the material where it sits in a window.
+    /// Glass with a gradient wash laid over it. The glass alone takes its value straight from
+    /// whatever is behind the window, which left the body too pale to read as a dark app and let
+    /// a coloured desktop tint the whole page. The wash fixes the body's own value and gives it a
+    /// top-to-bottom fall-off, while its alpha keeps the desktop showing through as texture
+    /// rather than colour.
     final class Backdrop: NSView {
         var isFullScreen = false { didSet { if isFullScreen != oldValue { refresh() } } }
 
         private let glass = NSVisualEffectView()
+        private let wash = NSView()
+        private let gradient = CAGradientLayer()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -379,26 +395,63 @@ struct WindowGlass: NSViewRepresentable {
             // is nearly opaque and reads as plain grey.
             glass.material = .hudWindow
             glass.state = .active
+            glass.blendingMode = .behindWindow
             glass.frame = bounds
             glass.autoresizingMask = [.width, .height]
             addSubview(glass)
+
+            // Top to bottom. A layer-hosting view, so the wash composites over the glass as a
+            // sibling instead of fighting the visual effect view for sublayer order.
+            gradient.startPoint = CGPoint(x: 0.5, y: 0)
+            gradient.endPoint = CGPoint(x: 0.5, y: 1)
+            wash.layer = gradient
+            wash.wantsLayer = true
+            wash.frame = bounds
+            wash.autoresizingMask = [.width, .height]
+            addSubview(wash)
             refresh()
         }
 
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-        // The backdrop is an appearance-dependent colour resolved to a CGColor, so it has to be
+        // The wash is an appearance-dependent colour resolved to a CGColor, so it has to be
         // resolved again when the appearance flips.
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
             refresh()
         }
 
+        override func layout() {
+            super.layout()
+            // The gradient is the hosting layer, so it gets no implicit animation on resize —
+            // without this it would lag a live window drag by a frame.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            gradient.frame = bounds
+            CATransaction.commit()
+        }
+
         private func refresh() {
-            glass.blendingMode = isFullScreen ? .withinWindow : .behindWindow
-            guard isFullScreen else { layer?.backgroundColor = nil; return }
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            layer?.backgroundColor = dark ? NSColor(rgb: 0x5C5C5C).cgColor : nil
+            let (top, bottom, alpha) = Self.wash(dark: dark, isFullScreen: isFullScreen)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            gradient.colors = [NSColor(rgb: top).withAlphaComponent(alpha.0).cgColor,
+                               NSColor(rgb: bottom).withAlphaComponent(alpha.1).cgColor]
+            CATransaction.commit()
+        }
+
+        /// Hexes and the alpha at each end of the gradient. Dark mode washes towards the near-black
+        /// the cards sit on; light mode towards the off-white. Full screen carries more alpha: with
+        /// nothing but wallpaper behind it, the glass needs more holding down than it does in a
+        /// window, where desktop and other windows already break the colour up.
+        private static func wash(dark: Bool, isFullScreen: Bool) -> (UInt32, UInt32, (CGFloat, CGFloat)) {
+            switch (dark, isFullScreen) {
+            case (true, true): return (0x24242A, 0x121216, (0.78, 0.90))
+            case (true, false): return (0x24242A, 0x15151A, (0.58, 0.72))
+            case (false, true): return (0xFFFFFF, 0xE6E6EC, (0.74, 0.86))
+            case (false, false): return (0xFFFFFF, 0xEAEAF0, (0.52, 0.66))
+            }
         }
     }
 }
@@ -439,6 +492,7 @@ extension View {
 /// `RemonSearchField`).
 struct PageBar<Leading: View, Trailing: View>: View {
     @Environment(MonitorStore.self) private var store
+    @Environment(\.isFullScreenWindow) private var isFullScreen
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
 
@@ -454,7 +508,10 @@ struct PageBar<Leading: View, Trailing: View>: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .font(.callout)
-        .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 8)
+        // A window's title bar is a band of its own above the content, which separates the title
+        // from this row on its own. Full screen runs the body up to the top of the display with
+        // the title sitting in it, so the row needs the gap drawn in.
+        .padding(.horizontal, 16).padding(.top, isFullScreen ? 14 : 2).padding(.bottom, 8)
         .frame(maxWidth: .infinity)
     }
 }

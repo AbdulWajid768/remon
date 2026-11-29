@@ -25,9 +25,8 @@ struct MainView: View {
     var body: some View {
         @Bindable var store = store
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            Sidebar()
+            Sidebar(isFullScreen: isFullScreen)
                 .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
-                .toolbar { SidebarToolbar(isFullScreen: isFullScreen) }
         } detail: {
             // One inspector for the whole detail column. Per-section inspectors were recreated on every
             // section switch and could come back hidden while the toggle still said "shown"; attaching
@@ -69,7 +68,9 @@ struct MainView: View {
             }
         }
         .environment(searchUI)
+        .environment(\.isFullScreenWindow, isFullScreen)
         .background { FullScreenReporter(isFullScreen: $isFullScreen) }
+        .background { CollapsedSidebarGlass(isCollapsed: columnVisibility == .detailOnly) }
         .toolbar { MainToolbar() }
         // In a window the title bar is transparent and the glass body runs up to the top edge. In
         // full screen AppKit gives the toolbar a material of its own, a darker strip across the
@@ -115,6 +116,10 @@ struct MainView: View {
 }
 
 struct Sidebar: View {
+    /// Full screen loses the traffic lights, so the sidebar's top block stands empty. Opening the
+    /// list straight against it reads as a misprint, so the list gets room under the block there.
+    var isFullScreen = false
+
     @Environment(MonitorStore.self) private var store
     /// Groups the user has folded away, by title. Kept in defaults, so the sidebar comes back the
     /// way it was left.
@@ -142,6 +147,9 @@ struct Sidebar: View {
             guard let group = SidebarSection.group(containing: section), collapsed.contains(group.id) else { return }
             withAnimation(.snappy) { setCollapsed(group.id, false) }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Color.clear.frame(height: isFullScreen ? 14 : 0)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter() }
     }
 
@@ -168,7 +176,13 @@ struct Sidebar: View {
 }
 
 /// Compact live readout pinned at the bottom of the sidebar: connection state, a one-minute
-/// trace and the current rates.
+/// trace, the current rates and the wordmark.
+///
+/// The mark sits here rather than in the toolbar: the toolbar's sidebar block centres whatever it
+/// is given, and the ways to pull an item out of that centre all cost more than they are worth —
+/// a fixed width drops the item into the overflow menu as soon as the column is resized. The
+/// bottom of the sidebar is a corner the app owns outright, in a block that is already the app
+/// talking about itself.
 struct SidebarFooter: View {
     @Environment(MonitorStore.self) private var store
     @Environment(Preferences.self) private var preferences
@@ -198,38 +212,14 @@ struct SidebarFooter: View {
                     .foregroundStyle(Theme.upload)
             }
             .font(.caption.monospacedDigit())
+            // Lifted clear of the panel's rounded bottom corner, which otherwise crowds the mark.
+            RemonLogo()
+                .frame(height: 13)
+                .opacity(0.85)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 14).padding(.bottom, 12)
-    }
-}
-
-/// The sidebar column's share of the toolbar. Full screen strips the window of its traffic
-/// lights, which leaves the sidebar's top block empty and the top of the window with no sign of
-/// which app it is. The toolbar strip is the only thing that can draw in that band — a SwiftUI
-/// overlay is clipped to the column's frame, which starts below it — so the wordmark goes here,
-/// where the traffic lights were. It stays out of the detail column so the section title keeps
-/// its place over the content.
-struct SidebarToolbar: ToolbarContent {
-    var isFullScreen = false
-
-    private var logo: some View {
-        RemonLogo()
-            .frame(height: 15)
-            .padding(.leading, 4)
-            .accessibilityHidden(true)
-    }
-
-    var body: some ToolbarContent {
-        if isFullScreen {
-            if #available(macOS 26, *) {
-                // macOS 26 gives every toolbar item a glass capsule, which would make the logo
-                // look like a button you can press. The mark is decoration, so drop it.
-                ToolbarItem(placement: .principal) { logo }
-                    .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .principal) { logo }
-            }
-        }
+        .padding(.horizontal, 14).padding(.bottom, 22)
     }
 }
 
@@ -334,6 +324,121 @@ struct SectionInspector: View {
     }
 }
 
+
+/// Hides the sidebar's glass panels while the column is collapsed.
+///
+/// macOS 26 draws the sidebar column as Liquid Glass, and collapsing the column doesn't take all
+/// of it away. Some panels stay behind a hidden wrapper; the sidebar's slice of the title bar
+/// shrinks to zero width instead. Glass keeps compositing its rounded edge highlights either way,
+/// so in full screen, where there is no window corner to lose them in, two stray arcs are left
+/// at the top left of the toolbar. Glass that is hidden behind its wrapper or has no size has
+/// nothing to show, so hiding it costs nothing and takes the ghost with it.
+///
+/// Full screen moves the toolbar into a window of its own (`NSToolbarFullScreenWindow`), which is
+/// where the zero-width slice lives, so that window is searched as well as this one.
+private struct CollapsedSidebarGlass: NSViewRepresentable {
+    var isCollapsed: Bool
+
+    func makeNSView(context: Context) -> Sweeper { Sweeper() }
+
+    func updateNSView(_ view: Sweeper, context: Context) { view.schedule() }
+
+    final class Sweeper: NSView {
+        /// Weakly held: the panels belong to AppKit and can go away under a relayout. Only what
+        /// was hidden here is ever shown again, so a glass view AppKit hid for its own reasons is
+        /// left alone.
+        private var parked: [WeakView] = []
+        private var observers: [NSObjectProtocol] = []
+
+        fileprivate struct WeakView { weak var view: NSView? }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            // Entering or leaving full screen rebuilds the split view's panels, which brings the
+            // glass back whether or not the column is showing.
+            let center = NotificationCenter.default
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.schedule() }
+                })
+            }
+            // A parked slice grows back from zero as the column reopens. Give its glass back the
+            // moment it has a size, rather than at the next scheduled pass, so the opening column
+            // never shows a title bar without its panel.
+            observers.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+                guard let object = note.object as AnyObject? else { return }
+                let id = ObjectIdentifier(object)
+                MainActor.assumeIsolated {
+                    guard let self, self.parked.contains(where: { box in
+                        guard let view = box.view else { return false }
+                        return ObjectIdentifier(view) == id || view.superview.map(ObjectIdentifier.init) == id
+                    }) else { return }
+                    self.apply()
+                }
+            })
+            schedule()
+        }
+
+        /// The column collapses with an animation, and AppKit rebuilds the panel at points of its
+        /// own choosing, so apply the state now and again as the layout settles.
+        func schedule() {
+            apply()
+            for delay in [0.1, 0.3, 0.6, 1.2, 2.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    MainActor.assumeIsolated { self?.apply() }
+                }
+            }
+        }
+
+        /// This window, plus the window AppKit moves the toolbar into in full screen.
+        private var roots: [NSView] {
+            guard let window else { return [] }
+            let toolbarWindows = NSApp.windows.filter {
+                $0 !== window && String(describing: type(of: $0)) == "NSToolbarFullScreenWindow"
+            }
+            return ([window] + toolbarWindows).compactMap { $0.contentView?.superview }
+        }
+
+        private func apply() {
+            parked.removeAll { box in
+                guard let view = box.view, view.window != nil else { return true }
+                guard !Self.isGhost(view) else { return false }
+                view.isHidden = false
+                return true
+            }
+            for root in roots { hideGhosts(in: root) }
+        }
+
+        private func hideGhosts(in view: NSView) {
+            if Self.isGlass(view), !view.isHidden, Self.isGhost(view) {
+                view.isHidden = true
+                parked.append(WeakView(view: view))
+                return
+            }
+            view.subviews.forEach(hideGhosts(in:))
+        }
+
+        private static func isGlass(_ view: NSView) -> Bool {
+            let name = String(describing: type(of: view))
+            return name == "NSGlassView" || name == "NSGlassEffectView"
+        }
+
+        /// Glass that can show nothing but its edges: no width or height of its own, or behind a
+        /// hidden ancestor.
+        private static func isGhost(_ view: NSView) -> Bool {
+            if view.frame.width < 1 || view.frame.height < 1 { return true }
+            var parent = view.superview
+            while let current = parent {
+                if current.isHidden { return true }
+                parent = current.superview
+            }
+            return false
+        }
+    }
+}
 
 /// Reports whether the window this view lives in is full screen. The sidebar's top block is only
 /// dead space there, so the chrome needs to know.
