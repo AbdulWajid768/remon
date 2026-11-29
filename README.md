@@ -4,6 +4,10 @@
 
 A native macOS network monitor, written in Swift 6 and SwiftUI.
 
+**[Website](https://remon-web.web.app)** · **[Download the latest release](https://github.com/AbdulWajid768/remon/releases/latest)** · [Install steps](#install)
+
+<p align="center"><img src="docs/screenshots/overview.png" alt="Remon's Overview: live rates, today's totals, a five-minute throughput chart, top apps and destinations by country." width="900"></p>
+
 Remon shows live per-app bandwidth, every open connection with its hostname, country and network
 owner, a world map of destinations, per-minute usage history, a searchable connection log, speed
 tests, data-plan tracking and alerts. It also includes an iStat-style **System** view — CPU per
@@ -12,6 +16,42 @@ servers.
 
 It needs no system extension, kernel extension or third-party package. Blocking asks for an
 administrator password through the standard macOS prompt.
+
+## Install
+
+> **Early release.** Remon hasn't officially launched and is **not signed with an Apple Developer
+> ID**, so macOS blocks it the first time you open it. This is expected; it takes one extra click.
+
+1. Download `Remon-<version>.zip` from the [latest release](https://github.com/AbdulWajid768/remon/releases/latest).
+2. Unzip it (Safari does this for you) and drag `Remon.app` into **Applications**.
+3. Double-click Remon. When macOS says it can't verify the app, click **Done** (not Move to Trash).
+4. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to
+   Remon. Confirm with your password or Touch ID.
+
+Only the first launch needs this. From Terminal, after step 2, you can do the same in one go:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Remon.app
+```
+
+Each release lists the zip's SHA-256 so you can check the download with `shasum -a 256`. If you'd
+rather not run a build you can't verify by signature, [build it from source](#build-and-run).
+
+Released builds **do not update themselves** yet (see [Updates](#updates)); watch the
+[releases page](https://github.com/AbdulWajid768/remon/releases) and install new versions the same way.
+
+## Screenshots
+
+| Apps | Connections |
+|---|---|
+| ![Apps](docs/screenshots/apps.png) | ![Connections](docs/screenshots/connections.png) |
+| **Map** | **System** |
+| ![Map](docs/screenshots/map.png) | ![System](docs/screenshots/system.png) |
+| **Speed test** | **Menu bar** |
+| ![Speed test](docs/screenshots/speed-test.png) | ![Menu bar panel](docs/screenshots/menu-bar-panel.png) |
+
+All captured from the running app by `scripts/screenshots.sh`, with this Mac's identity replaced by
+documentation placeholders (`-redactIdentity YES`).
 
 ## Requirements
 
@@ -114,15 +154,20 @@ a daily digest. Each rule has a sustain duration and cooldown; delivery is throu
 
 ## Updates
 
-Remon updates itself with [Sparkle 2](https://sparkle-project.org). A released copy checks a signed
-appcast once a day and installs a new build only if the download carries a valid EdDSA signature
-from Remon's release key *and* is signed by the same Apple Developer ID as the installed copy. The
-check is a plain HTTPS GET; no system profile is sent. Local builds have an empty `SUPublicEDKey`,
-so the updater never starts.
+**Current releases do not update themselves.** They are ad-hoc signed, without an Apple Developer
+ID, and `SUPublicEDKey` is empty, so the bundled updater never starts and the app makes no request
+to an update feed.
 
-Cut a release with `scripts/release.sh <version> [--publish]` — archive, Developer ID sign,
-notarize, staple, zip, sign for Sparkle, update the appcast.
+[Sparkle 2](https://sparkle-project.org) is built in for when releases are signed: a released copy
+would then check a signed appcast once a day and install a new build only if the download carries a
+valid EdDSA signature from Remon's release key *and* is signed by the same Apple Developer ID as the
+installed copy. `scripts/release.sh <version> [--publish]` does that flow — archive, Developer ID
+sign, notarize, staple, zip, sign for Sparkle, update the appcast — and
 [docs/RELEASING.md](docs/RELEASING.md) covers the one-time setup.
+
+Until then releases are built by hand from the Release configuration, zipped with
+`ditto -c -k --sequesterRsrc --keepParent`, launched once from the zip to make sure they start, and
+uploaded with their SHA-256 in the notes.
 
 ## Testing
 
@@ -222,7 +267,7 @@ Remon/
   Views/        SwiftUI sections, plus Components (design system and Palette)
   Resources/    Asset catalog: app icon and accent colour
 RemonTests/     Swift Testing suite
-Config/         Info.plist with the Sparkle feed URL and public key
+Config/         Info.plist with the Sparkle feed URL and public key, Remon.entitlements
 docs/           SPEC.md, RESEARCH.md, RELEASING.md, VERIFICATION.md, assets/, screenshots/
 scripts/        release.sh, sparkle-keys.sh, appcast.py, make-icon.swift, screenshot tooling, e2e/
 ```
